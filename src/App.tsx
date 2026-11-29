@@ -2,8 +2,11 @@ import { useState, useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import Character3D from "./components/Character/Character3D";
 import ChatBubble from "./components/ChatBubble/ChatBubble";
+import { useWakeWord } from "./hooks/useWakeWord";
 import type { Emotion } from "./logic/doo/types";
 import type { Reminder } from "./logic/doo/reminders";
+
+const inDesktopApp = "__TAURI_INTERNALS__" in window;
 
 function App() {
   const [showBubble, setShowBubble] = useState(false);
@@ -13,10 +16,41 @@ function App() {
   const [reminderQueue, setReminderQueue] = useState<Reminder[]>([]);
   const [pendingSummon, setPendingSummon] = useState(false);
 
-  // Listen for events from the backend (Tauri) and update state accordingly
+  const [wakeEnabled, setWakeEnabled] = useState(() => {
+    try {
+      return localStorage.getItem("doo.wakeWord") === "on";
+    } catch {
+      return false;
+    }
+  });
+  const [lastHeard, setLastHeard] = useState("");
+  const [wakeFlash, setWakeFlash] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("doo.wakeWord", wakeEnabled ? "on" : "off");
+    } catch {
+      // ignore
+    }
+  }, [wakeEnabled]);
+
+  // "Hey Doo" checked on this computer paused while Doo talks or a conversation is running
+  const { status: wakeStatus, progress: wakeProgress } = useWakeWord({
+    enabled: inDesktopApp && wakeEnabled,
+    paused: isTalking || isListening,
+    onHeard: (text) => setLastHeard(text),
+    onWake: () => {
+      setWakeFlash(true);
+      window.setTimeout(() => setWakeFlash(false), 2000);
+      setShowBubble(true);
+      setPendingSummon(true);
+    },
+  });
+
+  // Rust tells us when a reminder is due or when Doo is summoned (hotkey / tray menu)
   useEffect(() => {
 
-    if (!("__TAURI_INTERNALS__" in window)) return;
+    if (!inDesktopApp) return; // only listen for events in the desktop app
 
     let cancelled = false;
     const unlisteners: Array<() => void> = [];
@@ -54,6 +88,17 @@ function App() {
     setShowBubble(!showBubble);
   };
 
+  const wakeText =
+    wakeStatus === "loading"
+      ? wakeProgress > 0 && wakeProgress < 100
+        ? `Loading wake-word model… ${wakeProgress}% (first time only)`
+        : "Starting up…"
+      : wakeStatus === "listening"
+        ? 'Listening for "Hey Doo"'
+        : wakeStatus === "error"
+          ? "Wake word failed, check the console"
+          : "";
+
   return (
     <div
       style={{
@@ -66,6 +111,39 @@ function App() {
         padding: "20px",
       }}
     >
+      {inDesktopApp && (
+        <div
+          style={{
+            position: "absolute",
+            left: 16,
+            bottom: 16,
+            maxWidth: 240,
+            fontFamily: "sans-serif",
+            fontSize: 12,
+            color: "#374151",
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setWakeEnabled((on) => !on)}
+            style={{
+              padding: "6px 10px",
+              borderRadius: 8,
+              border: "1px solid #d1d5db",
+              background: wakeEnabled ? "#dbeafe" : "#f3f4f6",
+              cursor: "pointer",
+            }}
+          >
+            {wakeEnabled ? "Wake word: on" : "Wake word: off"}
+          </button>
+          {wakeText && <div style={{ marginTop: 6 }}>{wakeText}</div>}
+          {wakeEnabled && lastHeard && (
+            <div style={{ marginTop: 4, color: "#6b7280" }}>Heard: "{lastHeard}"</div>
+          )}
+          {wakeFlash && <div style={{ marginTop: 4, color: "#15803d" }}>✓ Hey Doo detected</div>}
+        </div>
+      )}
+
       {showBubble && (
         <ChatBubble
           emotion={emotion}
