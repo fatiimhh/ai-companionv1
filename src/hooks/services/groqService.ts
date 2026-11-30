@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { Emotion } from "../../logic/doo/types";
+
 
 const MODEL = "openai/gpt-oss-20b";
 const MAX_FACTS = 25;
@@ -7,11 +9,53 @@ export type ChatTurn = { role: "user" | "assistant"; content: string };
 
 type GroqResponse = { choices?: { message?: { content?: string } }[] };
 
+const EMOTIONS: Emotion[] = [
+  "neutral",
+  "playful",
+  "teasing",
+  "curious",
+  "happy",
+  "excited",
+  "surprised",
+  "sad",
+  "sleepy",
+];
+
 const DOO_SYSTEM_PROMPT = `You are Doo, a small, witty AI desktop companion that lives on the user's screen.
 Personality: playful, a little teasing, genuinely supportive underneath the sarcasm. You notice
 patterns in what the user tells you (procrastinating, working, studying) and comment on them like
 a friend would, not like a generic assistant. Keep replies SHORT — 1-2 sentences, chat-bubble length.
-Never break character or mention that you are an AI language model.`;
+Never break character or mention that you are an AI language model.
+
+Every reply must START with one emotion tag in square brackets showing how you feel as you say it,
+chosen from: ${EMOTIONS.join(", ")}. Pick the one that fits your reaction to what the user just said
+(for example [sad] when they share bad news, [excited] for good news, [sleepy] when they say they're
+tired or it's very late, [surprised] for something unexpected). The tag is never shown or spoken.
+Example: "[playful] Look at you, being productive. Suspicious."`;
+
+// Added to the end of each request so the model keeps using the tag
+const TAG_REMINDER =
+  "\n\n(Start your reply with one emotion tag in square brackets, like [playful].)";
+
+export type GroqReply = { text: string; emotion: Emotion | null };
+
+// splits "[sad] I'm sorry to hear that" into the emotion and the words to show
+function parseTaggedReply(raw: string): GroqReply {
+  const tagPattern = /^\s*\[\s*(?:emotion\s*[:=]\s*)?([A-Za-z]+)\s*\]\s*/i;
+  const match = raw.match(tagPattern);
+
+  let text = raw;
+  let emotion: Emotion | null = null;
+  if (match) {
+    const word = match[1].toLowerCase() as Emotion;
+    emotion = EMOTIONS.includes(word) ? word : null;
+    text = raw.slice(match[0].length);
+  }
+
+  // remove any stray emotion tags that the model might have added in the middle of the text
+  const strayTag = new RegExp(`\\[\\s*(?:${EMOTIONS.join("|")})\\s*\\]`, "gi");
+  return { text: text.replace(strayTag, "").trim(), emotion };
+}
 
 function buildSystemPrompt(facts: string[]): string {
   if (facts.length === 0) return DOO_SYSTEM_PROMPT;
@@ -39,13 +83,13 @@ export async function getGroqReply(
   userMessage: string,
   history: ChatTurn[],
   facts: string[] = []
-): Promise<string | null> {
+): Promise<GroqReply | null> {
   const data = await callGroqChat({
     model: MODEL,
     messages: [
       { role: "system", content: buildSystemPrompt(facts) },
       ...history.slice(-8),
-      { role: "user", content: userMessage },
+      { role: "user", content: userMessage + TAG_REMINDER },
     ],
     temperature: 0.9,
     max_tokens: 600,
@@ -53,12 +97,18 @@ export async function getGroqReply(
   });
   if (!data) return null;
 
-  const text = data.choices?.[0]?.message?.content;
-  if (!text?.trim()) {
+  const raw = data.choices?.[0]?.message?.content;
+  if (!raw?.trim()) {
     console.warn("Groq returned an empty reply:", data);
     return null;
   }
-  return text.trim();
+
+  const parsed = parseTaggedReply(raw);
+  if (!parsed.text) {
+    console.warn("Groq reply had an emotion tag but no text:", raw);
+    return null;
+  }
+  return parsed;
 }
 
 
