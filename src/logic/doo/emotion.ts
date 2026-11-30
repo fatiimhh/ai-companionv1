@@ -1,5 +1,6 @@
-export type Emotion = "neutral" | "playful" | "teasing" | "curious";
+import type { Emotion } from "./types";
 
+// for when the AI doesn't pick an emotion (or offline)
 export function detectEmotion(input: string, messageCount: number): Emotion {
   const text = input.toLowerCase();
 
@@ -18,7 +19,7 @@ export function detectEmotion(input: string, messageCount: number): Emotion {
     return "curious";
   }
 
-  // long conversation = more teasing over time
+  // long conversation -- more teasing over time
   if (messageCount > 8) {
     return "teasing";
   }
