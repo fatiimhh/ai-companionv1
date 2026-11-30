@@ -35,9 +35,8 @@ const TARGET_SCALE: Record<Emotion, number> = {
 };
 
 // How "open" each eye is, as a vertical scale multiplier
-// 1 = normal, below 1: squinting, above 1: wide open
 const EYE_OPENNESS: Record<Emotion, number> = {
-  neutral: 1,
+  neutral: 1,  // 1 = normal, below 1: squinting, above 1: wide open
   playful: 1.15,
   teasing: 0.45,
   curious: 1.5,
