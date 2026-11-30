@@ -18,14 +18,20 @@ export async function generateDooReply(
   facts: string[] = []
 ): Promise<DooReply> {
   const mood = detectMood(input, context);
-  const emotion = detectEmotion(input, context.messageCount);
+  const fallbackEmotion = detectEmotion(input, context.messageCount);
 
   const llmReply = await getGroqReply(input, history, facts);
 
   if (llmReply) {
-    return { response: llmReply, mood, emotion, source: "llm" };
+    return {
+      response: llmReply.text,
+      mood,
+      
+      emotion: llmReply.emotion ?? fallbackEmotion, // use the AI's detected emotion if available otherwise fallback
+      source: "llm",
+    };
   }
 
   const response = getDooResponse(input, mood);
-  return { response, mood, emotion, source: "offline" };
+  return { response, mood, emotion: fallbackEmotion, source: "offline" };
 }
