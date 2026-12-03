@@ -248,7 +248,7 @@ function ChatBubble({
       memoryRef.current = loaded;
       setContext({
         lastMessages: loaded.history.map((h) => h.content),
-        messageCount: loaded.history.length,
+        messageCount: 0,
       });
 
       // Restore chat messages from memory
@@ -314,7 +314,7 @@ function ChatBubble({
     const latest = memoryRef.current;
     applyMemory({
       ...latest,
-      history: [...latest.history, { role: "assistant", content: text }],
+      history: [...latest.history, { role: "assistant", content: text, emotion: "playful" }],
     });
 
     onReminderShown(reminder.id);
@@ -359,8 +359,8 @@ function ChatBubble({
       history: [
         ...latest.history,
         { role: "user", content: userText },
-        { role: "assistant", content: result.response },
-      ],
+        { role: "assistant", content: result.response, emotion: result.emotion },
+            ],
     });
 
     // learn lasting facts in the background so replies aren't slowed down
@@ -415,7 +415,7 @@ function ChatBubble({
   // One-message recording (click to start, click to stop)
   const { isRecording, toggleRecording } = useVoiceRecorder(handleRecordingComplete);
 
-  // Hands-free conversation mode (wait for speech, then for silence)
+  // Handsfree conversation mode (wait for speech, then for silence)
   const { phase } = useConversationMode({
     active: handsFree,
     paused: isTyping || isTranscribing || isSpeaking,
