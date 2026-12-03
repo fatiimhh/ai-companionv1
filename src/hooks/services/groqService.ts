@@ -5,7 +5,8 @@ import type { Emotion } from "../../logic/doo/types";
 const MODEL = "openai/gpt-oss-20b";
 const MAX_FACTS = 25;
 
-export type ChatTurn = { role: "user" | "assistant"; content: string };
+export type ChatTurn = { role: "user" | "assistant"; content: string; emotion?: Emotion };
+
 
 type GroqResponse = { choices?: { message?: { content?: string } }[] };
 
@@ -88,7 +89,14 @@ export async function getGroqReply(
     model: MODEL,
     messages: [
       { role: "system", content: buildSystemPrompt(facts) },
-      ...history.slice(-8),
+      ...history.slice(-8).map((turn) => ({
+        role: turn.role,
+        // every earlier reply carries an emotion tag so the model keeps doing it too
+        content:
+          turn.role === "assistant"
+            ? `[${turn.emotion ?? "neutral"}] ${turn.content}`
+            : turn.content,
+      })),
       { role: "user", content: userMessage + TAG_REMINDER },
     ],
     temperature: 0.9,
