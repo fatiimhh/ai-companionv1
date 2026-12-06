@@ -158,7 +158,8 @@ pub fn run() {
             groq::set_api_key,
             groq::groq_chat,
             groq::groq_transcribe,
-            groq::groq_speak
+            groq::groq_speak,
+            groq::groq_chat_stream
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
