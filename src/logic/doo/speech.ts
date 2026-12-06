@@ -178,3 +178,162 @@ export async function speakNatural(text: string, cb: Callbacks = {}): Promise<Re
   }
   return { ok: true };
 }
+
+
+                     // for detecting emojis and splitting sentences
+
+const EMOJI_PATTERN =
+  /[\p{Extended_Pictographic}\p{Emoji_Modifier}\p{Regional_Indicator}\uFE0F\u200D\u20E3]/gu;
+
+const MIN_SENTENCE_CHARS = 20; // very short sentences are joined to the next one
+const EARLY_CLAUSE_CHARS = 45; 
+
+export type SpeechStream = {
+  feed: (text: string) => void; // visible text as it arrives
+  end: () => Promise<Result>; // no more text coming --- resolves when the speech is done
+};
+
+// Creates a speech stream that can be fed text as it arrives and will play it in order
+export function createSpeechStream(cb: Callbacks = {}): SpeechStream {
+  stopNaturalSpeech();
+  const run = ++runId;
+
+  let buffer = "";
+  let isArabic: boolean | null = null;
+  let ended = false;
+  let queuedAny = false;
+  let anyPlayed = false;
+  let lastError: string | undefined;
+  let wake: (() => void) | null = null;
+  const queue: Promise<AudioBuffer | null>[] = [];
+
+  const notify = () => {
+    const w = wake;
+    wake = null;
+    w?.();
+  };
+
+  const enqueue = (rawText: string) => {
+    if (run !== runId) return;
+    const text = rawText.replace(EMOJI_PATTERN, "").replace(/\s{2,}/g, " ").trim();
+    if (!text) return;
+
+    if (isArabic === null) isArabic = isMostlyArabic(text);
+    const arabic = isArabic;
+    queuedAny = true;
+
+    for (const piece of splitIntoChunks(text)) {
+      queue.push(
+        fetchAudio(piece, arabic).catch((err) => {
+          lastError = String(err);
+          console.warn("Natural voice request failed:", err);
+          return null;
+        })
+      );
+    }
+    notify();
+  };
+
+  // Cuts finished sentences off the front of the text so far
+  const flush = (final: boolean) => {
+    for (;;) {
+      let cut = -1;
+
+      const sentence = /[.!?؟۔…]+["')\]»]*\s+|\n+/g;
+      let m: RegExpExecArray | null;
+      while ((m = sentence.exec(buffer)) !== null) {
+        const end = m.index + m[0].length;
+        if (end >= MIN_SENTENCE_CHARS) {
+          cut = end;
+          break;
+        }
+      }
+
+      // Nothing finished yet and the first words are long: start at a comma
+      if (cut === -1 && !queuedAny && buffer.length >= EARLY_CLAUSE_CHARS) {
+        const clause = /[,;:،؛]\s+/g;
+        while ((m = clause.exec(buffer)) !== null) {
+          const end = m.index + m[0].length;
+          if (end >= MIN_SENTENCE_CHARS) {
+            cut = end;
+            break;
+          }
+        }
+      }
+
+      if (cut === -1) break;
+      enqueue(buffer.slice(0, cut));
+      buffer = buffer.slice(cut);
+    }
+
+    if (final && buffer.trim()) {
+      enqueue(buffer);
+      buffer = "";
+    }
+  };
+
+  // The player: waits for audio to be ready plays it in order
+  const done = (async (): Promise<Result> => {
+    const ctx = getContext();
+    let index = 0;
+
+    for (;;) {
+      if (run !== runId) return { ok: true }; // interrupted
+
+      if (index < queue.length) {
+        const audio = await queue[index];
+        index += 1;
+        if (run !== runId) return { ok: true };
+
+        if (!audio) {
+
+          if (!anyPlayed) return { ok: false, error: lastError }; 
+          continue;
+        }
+
+        if (ctx.state !== "running") {
+          try {
+            await ctx.resume();
+          } catch {
+            // handled below
+          }
+          if (ctx.state !== "running") {
+            return { ok: false, error: "audio is blocked until you click inside Doo once" };
+          }
+        }
+
+        if (!anyPlayed) cb.onStart?.();
+        anyPlayed = true;
+        await playBuffer(audio);
+      } else if (ended) {
+        break;
+      } else {
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
+      }
+    }
+
+    if (run === runId) {
+      mouth.active = false;
+      if (anyPlayed) cb.onEnd?.();
+    }
+    return { ok: true };
+  })();
+
+  return {
+    feed: (text: string) => {
+      if (run !== runId || ended) return;
+      buffer += text;
+      flush(false);
+    },
+    end: () => {
+      if (!ended) {
+        ended = true;
+        flush(true);
+        notify();
+      }
+      return done;
+    },
+  };
+}
