@@ -11,10 +11,8 @@ import { transcribeAudio } from "../../hooks/services/groqAudioService";
 import { useVoiceRecorder } from "../../hooks/useVoiceRecorder";
 import { useConversationMode, type EndReason } from "../../hooks/useConversationMode";
 import { handleReminderRequest, type Reminder } from "../../logic/doo/reminders";
-import { speakNatural, stopNaturalSpeech } from "../../logic/doo/speech";
+import { speakNatural, stopNaturalSpeech, createSpeechStream } from "../../logic/doo/speech";
 import { mouth } from "../../logic/doo/mouthLevel";
-
-
 
 type MessageType = {
   text: string;
@@ -28,7 +26,6 @@ type ChatBubbleProps = {
   setIsListening: React.Dispatch<React.SetStateAction<boolean>>;
   reminderQueue: Reminder[];
   onReminderShown: (id: string) => void;
-
   pendingSummon: boolean;
   onSummonHandled: () => void;
 };
@@ -128,14 +125,15 @@ function ChatBubble({
   const [hasKey, setHasKey] = useState<boolean | null>(null);
   const [keyInput, setKeyInput] = useState("");
   const [keyError, setKeyError] = useState<string | null>(null);
+  const [streamingText, setStreamingText] = useState("");
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const voiceRef = useRef<SpeechSynthesisVoice | null>(null);
   const currentUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const handledRemindersRef = useRef<Set<string>>(new Set());
-  const speakTokenRef = useRef(0); 
-  const warnedAboutTermsRef = useRef(false); 
+  const speakTokenRef = useRef(0);
+  const warnedAboutTermsRef = useRef(false);
 
-  // to keep the live copy of memory current and save to disk
+  // Always holds the latest memory so background updates never use a stale copy
   const memoryRef = useRef<DooMemory>(FRESH_MEMORY);
 
   const [messages, setMessages] = useState<MessageType[]>([
@@ -143,15 +141,15 @@ function ChatBubble({
   ]);
   const [context, setContext] = useState<DooContext>({ lastMessages: [], messageCount: 0 });
 
-  // Single place that updates memory keeps the live copy current and saves to disk
+  // Single place that updates memory: keeps the live copy current and saves to disk
   const applyMemory = (next: DooMemory) => {
     memoryRef.current = next;
     void saveMemory(next);
   };
 
-   // Fallback voice: the browser's built-in speech
+  // Fallback voice: the browser's built-in speech
   const speakWithBrowserVoice = (spokenText: string, token: number) => {
-    mouth.active = false; 
+    mouth.active = false; //  the mouth uses its own rhythm
     const utterance = new SpeechSynthesisUtterance(spokenText);
     if (voiceRef.current) utterance.voice = voiceRef.current;
     utterance.rate = 1.05;
@@ -173,7 +171,7 @@ function ChatBubble({
   };
 
   const stopAllSpeech = () => {
-    speakTokenRef.current += 1; 
+    speakTokenRef.current += 1; // anything still playing is now out of date
     stopNaturalSpeech();
     window.speechSynthesis.cancel();
     currentUtteranceRef.current = null;
@@ -181,7 +179,20 @@ function ChatBubble({
     setIsSpeaking(false);
   };
 
-  // speaks text aloud natural Groq voice first, browser voice as a fallback
+  // Tells the user once if the natural voice is blocked by Groq's model terms
+  const warnAboutTerms = (error?: string) => {
+    if (!error || !/terms/i.test(error) || warnedAboutTermsRef.current) return;
+    warnedAboutTermsRef.current = true;
+    setMessages((prev) => [
+      ...prev,
+      {
+        text: "To use my natural voice, accept the Orpheus model terms in the Groq console. Until then I'll use the basic voice.",
+        sender: "ai",
+      },
+    ]);
+  };
+
+  // Speaks a finished piece of text: natural Groq voice first, browser voice as a fallback
   const speak = (text: string) => {
     const spokenText = cleanForSpeech(text);
     if (!spokenText) return;
@@ -189,6 +200,7 @@ function ChatBubble({
     stopAllSpeech(); // stop any speech that's still playing
     const token = speakTokenRef.current;
 
+// The natural voice is preferred, but if it fails (blocked by terms or network) the browser voice is used
     setIsSpeaking(true);
 
     const stillCurrent = () => speakTokenRef.current === token;
@@ -206,30 +218,17 @@ function ChatBubble({
       onEnd: finish,
     }).then(({ ok, error }) => {
       if (ok || !stillCurrent()) return;
-
-      if (error && /terms/i.test(error) && !warnedAboutTermsRef.current) {
-        warnedAboutTermsRef.current = true;
-        setMessages((prev) => [
-          ...prev,
-          {
-            text: "To use my natural voice, accept the Orpheus model terms in the Groq console. Until then I'll use the basic voice.",
-            sender: "ai",
-          },
-        ]);
-      }
+      warnAboutTerms(error);
       speakWithBrowserVoice(spokenText, token);
     });
 
-  // safety net in case the natural voice never calls onEnd
+    // Safety net in case the speech never reports that it ended
     setTimeout(finish, Math.min(90000, 10000 + spokenText.length * 150));
   };
 
-
-
   const handleClearChat = () => {
-    // stop any speech that's still playing
-        stopAllSpeech();
-        setEmotion("neutral");
+    stopAllSpeech(); // stop any speech that's still playing
+    setEmotion("neutral");
 
     const name = memoryRef.current.userName;
     setMessages([
@@ -237,7 +236,7 @@ function ChatBubble({
     ]);
     setContext({ lastMessages: [], messageCount: 0 });
 
-    // wipe the saved conversation but keeps the name and learned facts
+    // wipe the saved conversation, but keep the name and learned facts
     applyMemory({ ...memoryRef.current, history: [] });
   };
 
@@ -258,7 +257,7 @@ function ChatBubble({
       }));
 
       if (restored.length > 0) {
-        // Only greet once per app launch not on every popup open
+        // to only greet once per app launch not on every popup open
         if (loaded.userName && !hasGreetedThisLaunch) {
           restored.push({
             text: `Hey ${loaded.userName}, I'm back. Miss me?`,
@@ -287,7 +286,7 @@ function ChatBubble({
     return () => window.speechSynthesis.removeEventListener("voiceschanged", loadVoice);
   }, []);
 
-  // only the desktop can check for a saved key
+  // Only the desktop app can tell whether a key is saved
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     invoke<boolean>("has_api_key")
@@ -295,7 +294,7 @@ function ChatBubble({
       .catch(() => setHasKey(null));
   }, []);
 
-  // When a reminder comes due it shows it in the chat says it out loud saves it to history
+  // When a reminder comes due: show it in the chat say it out loud save it to history
   useEffect(() => {
     if (!memoryReady || reminderQueue.length === 0) return;
 
@@ -318,8 +317,7 @@ function ChatBubble({
     });
 
     onReminderShown(reminder.id);
-
-  }, [reminderQueue, memoryReady]); // run whenever the reminder queue changes or memory is ready
+  }, [reminderQueue, memoryReady]);
 
   const handleSend = async (overrideText?: string) => {
     const userText = overrideText ?? input;
@@ -340,16 +338,83 @@ function ChatBubble({
 
     // "remind me" messages are handled here
     const reminderReply = await handleReminderRequest(userText);
-    const result: { response: string; emotion: Emotion } = reminderReply
-      ? { response: reminderReply, emotion: "playful" }
-      : await generateDooReply(userText, nextContext, before.history, before.facts);
 
-    setMessages((prev) => [...prev, { text: result.response, sender: "ai" }]);
-    setContext(nextContext);
-    setEmotion(result.emotion);
-    setIsTyping(false);
+    let result: { response: string; emotion: Emotion };
 
-    speak(result.response);
+    if (reminderReply) {
+      const text = reminderReply;
+      result = { response: text, emotion: "playful" };
+      setMessages((prev) => [...prev, { text, sender: "ai" }]);
+      setContext(nextContext);
+      setEmotion("playful");
+      setIsTyping(false);
+      speak(text);
+    } else {
+
+// The normal case: generate a reply from the AI, stream it to the chat, and speak it
+      stopAllSpeech();
+      const token = speakTokenRef.current;
+      setIsSpeaking(true);
+      const stillCurrent = () => speakTokenRef.current === token;
+
+      const speech = createSpeechStream({
+        onStart: () => {
+          if (stillCurrent()) setIsTalking(true);
+        },
+        onEnd: () => {
+          if (stillCurrent()) {
+            setIsTalking(false);
+            setIsSpeaking(false);
+          }
+        },
+      });
+
+      const reply = await generateDooReply(userText, nextContext, before.history, before.facts, {
+        onEmotion: (e) => setEmotion(e),
+        onText: (visible) => {
+          setIsTyping(false);
+          setStreamingText(visible);
+        },
+        onDelta: (piece) => speech.feed(piece),
+      });
+
+      setStreamingText("");
+      setMessages((prev) => [...prev, { text: reply.response, sender: "ai" }]);
+      setContext(nextContext);
+      setEmotion(reply.emotion);
+      setIsTyping(false);
+      result = { response: reply.response, emotion: reply.emotion };
+
+      if (reply.source === "llm") {
+        void speech.end().then(({ ok, error }) => {
+          if (ok || !stillCurrent()) return;
+          // the natural voice failed: use the basic one for the whole reply
+          warnAboutTerms(error);
+          const spoken = cleanForSpeech(reply.response);
+          if (spoken) {
+            speakWithBrowserVoice(spoken, token);
+          } else {
+            setIsTalking(false);
+            setIsSpeaking(false);
+          }
+        });
+      } else {
+        // offline reply: nothing was streamed sooo speak it the normal way
+        void speech.end();
+        speak(reply.response);
+      }
+
+      // safety net so Doo can never get stuck "speaking" and deaf
+      setTimeout(
+        () => {
+          if (stillCurrent()) {
+            setIsTalking(false);
+            setIsSpeaking(false);
+          }
+        },
+        Math.min(90000, 15000 + reply.response.length * 150)
+      );
+    }
 
     // save the new exchange right away (re-reading the latest memory)
     const latest = memoryRef.current;
@@ -360,7 +425,7 @@ function ChatBubble({
         ...latest.history,
         { role: "user", content: userText },
         { role: "assistant", content: result.response, emotion: result.emotion },
-            ],
+      ],
     });
 
     // learn lasting facts in the background so replies aren't slowed down
@@ -371,8 +436,8 @@ function ChatBubble({
     });
   };
 
-
-  // One-message recording (click to start, click to stop)
+  
+  // tries to transcribe the audio blob, then sends it as a message if successful
   const handleRecordingComplete = async (blob: Blob): Promise<boolean> => {
     setIsTranscribing(true);
     const text = await transcribeAudio(blob);
@@ -412,10 +477,10 @@ function ChatBubble({
     }
   };
 
-  // One-message recording (click to start, click to stop)
+  // Onemessage recording (click to start, click to stop)
   const { isRecording, toggleRecording } = useVoiceRecorder(handleRecordingComplete);
 
-  // Handsfree conversation mode (wait for speech, then for silence)
+  // Hands-free conversation--- listens, answers, listens again until you go quiet
   const { phase } = useConversationMode({
     active: handsFree,
     paused: isTyping || isTranscribing || isSpeaking,
@@ -423,28 +488,25 @@ function ChatBubble({
     onEnd: handleConversationEnd,
   });
 
-  // Let the character know when Doo is listening (it tilts its head and widens its eyes)
+  // lets the character know when Doo is listening (it tilts its head and widens its eyes)
   useEffect(() => {
     setIsListening(isRecording || phase !== "off");
   }, [isRecording, phase, setIsListening]);
 
   useEffect(() => () => setIsListening(false), [setIsListening]);
 
-
-  // to handle a summon event from the Tauri when the hotkey is pressed or the tray menu clicked
+  // The hotkey (or tray menu) was used: stop talking start listening
   useEffect(() => {
     if (!pendingSummon) return;
     stopAllSpeech();
     setHandsFree(true);
     onSummonHandled();
-    
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingSummon]);
-
-
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, isTyping, isRecording, isTranscribing, phase]);
+  }, [messages, isTyping, isRecording, isTranscribing, phase, streamingText]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter") handleSend();
@@ -452,12 +514,18 @@ function ChatBubble({
 
   return (
     <div className="chat-bubble">
-      <ChatHeader mood={emotion} onClear={handleClearChat} disabled={isTyping} />
+      <ChatHeader
+        mood={emotion}
+        onClear={handleClearChat}
+        disabled={isTyping || streamingText !== ""}
+      />
 
       <div className="messages-container">
         {messages.map((msg, i) => (
           <Message key={i} text={msg.text} sender={msg.sender} />
         ))}
+
+        {streamingText && <Message text={streamingText} sender="ai" />}
 
         {isRecording && (
           <div className="typing">
