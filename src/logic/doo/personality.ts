@@ -1,7 +1,12 @@
 import { detectMood } from "./rules";
 import { getDooResponse } from "./responses";
 import { detectEmotion } from "./emotion";
-import { getGroqReply, type ChatTurn } from "../../hooks/services/groqService";
+import {
+  getGroqReply,
+  streamGroqReply,
+  type ChatTurn,
+  type StreamHandlers,
+} from "../../hooks/services/groqService";
 import type { DooContext } from "./types";
 
 export type DooReply = {
@@ -15,19 +20,22 @@ export async function generateDooReply(
   input: string,
   context: DooContext,
   history: ChatTurn[] = [],
-  facts: string[] = []
+  facts: string[] = [],
+  handlers?: StreamHandlers // to get the reply piece by piece passe these
 ): Promise<DooReply> {
   const mood = detectMood(input, context);
   const fallbackEmotion = detectEmotion(input, context.messageCount);
 
-  const llmReply = await getGroqReply(input, history, facts);
+  const llmReply = handlers
+    ? await streamGroqReply(input, history, facts, handlers)
+    : await getGroqReply(input, history, facts);
 
   if (llmReply) {
     return {
       response: llmReply.text,
       mood,
-      
-      emotion: llmReply.emotion ?? fallbackEmotion, // use the AI's detected emotion if available otherwise fallback
+      // the AI's own choice wins keywords are only the backup
+      emotion: llmReply.emotion ?? fallbackEmotion,
       source: "llm",
     };
   }
