@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, Channel} from "@tauri-apps/api/core";
 import type { Emotion } from "../../logic/doo/types";
 
 
@@ -233,4 +233,129 @@ Return only a JSON object like {"text": "Study for your exam", "in_minutes": 10,
     console.warn("Reminder parsing errored:", err);
     return null;
   }
+}
+
+
+// streams a Groq reply back to the frontend as it's being generated so the user sees it appear in real time
+type StreamEvent = { event: "delta"; data: string } | { event: "done" };
+
+export type StreamHandlers = {
+  onEmotion?: (emotion: Emotion) => void; // as soon as the emotion tag arrives
+  onText?: (visibleTextSoFar: string) => void; // the reply so far tag removed
+  onDelta?: (piece: string) => void; // each new piece of visible text
+};
+
+// creates a function that strips the leading emotion tag from a stream of text calling onEmotion when it sees one
+function createTagStripper(onEmotion: (emotion: Emotion) => void) {
+  let buffer = "";
+  let decided = false;
+
+  return {
+    push(delta: string): string {
+      if (decided) return delta;
+      buffer += delta;
+
+      const trimmed = buffer.trimStart();
+      if (!trimmed) return "";
+
+      // Doesn't start with a tag: it's just text
+      if (trimmed[0] !== "[") {
+        decided = true;
+        const out = buffer;
+        buffer = "";
+        return out;
+      }
+
+      const close = trimmed.indexOf("]");
+      if (close === -1) {
+        if (trimmed.length < 24) return ""; // tag still arriving
+        decided = true; // too long to be a tag
+        const out = buffer;
+        buffer = "";
+        return out;
+      }
+
+      const word = trimmed
+        .slice(1, close)
+        .replace(/^\s*emotion\s*[:=]\s*/i, "")
+        .trim()
+        .toLowerCase() as Emotion;
+      if (EMOTIONS.includes(word)) onEmotion(word);
+
+      decided = true;
+      buffer = "";
+      return trimmed.slice(close + 1).trimStart();
+    },
+  };
+}
+
+
+// streams a Groq reply back to the frontend as it's being generated so the user sees it appear in real time
+export async function streamGroqReply(
+  userMessage: string,
+  history: ChatTurn[],
+  facts: string[],
+  handlers: StreamHandlers
+): Promise<GroqReply | null> {
+  if (!("__TAURI_INTERNALS__" in window)) return null;
+
+  const body = {
+    model: MODEL,
+    messages: [
+      { role: "system", content: buildSystemPrompt(facts) },
+      ...history.slice(-8).map((turn) => ({
+        role: turn.role,
+        content:
+          turn.role === "assistant"
+            ? `[${turn.emotion ?? "neutral"}] ${turn.content}`
+            : turn.content,
+      })),
+      { role: "user", content: userMessage + TAG_REMINDER },
+    ],
+    temperature: 0.9,
+    max_tokens: 600,
+    reasoning_effort: "low",
+  };
+
+  let raw = "";
+  let visible = "";
+  let streamedEmotion: Emotion | null = null;
+
+  const stripper = createTagStripper((emotion) => {
+    streamedEmotion = emotion;
+    handlers.onEmotion?.(emotion);
+  });
+
+  let finish: () => void = () => {};
+  const finished = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+
+  const channel = new Channel<StreamEvent>();
+  channel.onmessage = (message) => {
+    if (message.event === "delta") {
+      raw += message.data;
+      const piece = stripper.push(message.data);
+      if (piece) {
+        visible += piece;
+        handlers.onText?.(visible);
+        handlers.onDelta?.(piece);
+      }
+    } else {
+      finish();
+    }
+  };
+
+  try {
+    await invoke("groq_chat_stream", { body: JSON.stringify(body), onEvent: channel });
+
+    await Promise.race([finished, new Promise((resolve) => setTimeout(resolve, 1500))]);
+  } catch (err) {
+    if (!String(err).includes("NO_API_KEY")) console.warn("Groq stream failed:", err);
+  }
+
+  if (!raw.trim()) return null;
+  const parsed = parseTaggedReply(raw);
+  if (!parsed.text) return null;
+  return { text: parsed.text, emotion: parsed.emotion ?? streamedEmotion };
 }
