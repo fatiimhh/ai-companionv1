@@ -2,6 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
+use futures_util::StreamExt;
+use tauri::ipc::Channel;
 
 const SETTINGS_FILE: &str = "doo-settings.json";
 const CHAT_URL: &str = "https://api.groq.com/openai/v1/chat/completions";
@@ -184,4 +186,79 @@ pub async fn groq_speak(
         .await
         .map_err(|e| format!("could not read audio: {e}"))?;
     Ok(tauri::ipc::Response::new(bytes.to_vec()))
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase", tag = "event", content = "data")]
+pub enum StreamEvent {
+    Delta(String),
+    Done,
+}
+
+// makes a streaming chat request to Groq and sends events back to the frontend
+#[tauri::command]
+pub async fn groq_chat_stream(
+    app: AppHandle,
+    body: String,
+    on_event: Channel<StreamEvent>,
+) -> Result<(), String> {
+    let key = resolve_key(&app).ok_or_else(|| NO_KEY.to_string())?;
+
+    let mut value: serde_json::Value =
+        serde_json::from_str(&body).map_err(|e| format!("bad request body: {e}"))?;
+    value["stream"] = serde_json::Value::Bool(true);
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(90))
+        .build()
+        .map_err(|e| format!("could not create HTTP client: {e}"))?;
+
+    let response = client
+        .post(CHAT_URL)
+        .bearer_auth(key)
+        .header("Content-Type", "application/json")
+        .body(value.to_string())
+        .send()
+        .await
+        .map_err(|e| format!("request failed: {e}"))?;
+
+    let status = response.status();
+    if !status.is_success() {
+        let text = response.text().await.unwrap_or_default();
+        return Err(format!("Groq returned {status}: {text}"));
+    }
+
+    let mut stream = response.bytes_stream();
+    // Raw bytes so an Arabic letter split across two network packets isn't corrupted
+    let mut buffer: Vec<u8> = Vec::new();
+
+    while let Some(chunk) = stream.next().await {
+        let bytes = chunk.map_err(|e| format!("stream error: {e}"))?;
+        buffer.extend_from_slice(&bytes);
+
+
+        while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
+            let line_bytes: Vec<u8> = buffer.drain(..=pos).collect();
+            let line = String::from_utf8_lossy(&line_bytes).trim().to_string();
+            let Some(data) = line.strip_prefix("data:") else {
+                continue;
+            };
+            let data = data.trim();
+
+            if data == "[DONE]" {
+                let _ = on_event.send(StreamEvent::Done);
+                return Ok(());
+            }
+            if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(data) {
+                if let Some(text) = parsed["choices"][0]["delta"]["content"].as_str() {
+                    if !text.is_empty() {
+                        let _ = on_event.send(StreamEvent::Delta(text.to_string()));
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = on_event.send(StreamEvent::Done);
+    Ok(())
 }
