@@ -291,15 +291,15 @@ export function createSpeechStream(cb: Callbacks = {}): SpeechStream {
           continue;
         }
 
-        if (ctx.state !== "running") {
+                if (ctx.state !== "running") {
           try {
             await ctx.resume();
           } catch {
             // handled below
           }
-          if (ctx.state !== "running") {
-            return { ok: false, error: "audio is blocked until you click inside Doo once" };
-          }
+        }
+        if (ctx.state !== "running") {
+          return { ok: false, error: "audio is blocked until you click inside Doo once" };
         }
 
         if (!anyPlayed) cb.onStart?.();
