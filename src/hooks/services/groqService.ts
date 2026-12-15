@@ -58,9 +58,23 @@ function parseTaggedReply(raw: string): GroqReply {
   return { text: text.replace(strayTag, "").trim(), emotion };
 }
 
+// tells the model what the user's clock says right now
+function describeNow(): string {
+  const when = new Date().toLocaleString("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  return `The user's current local date and time: ${when}. Use it naturally when it fits (for example, teasing someone who's still up at 3am, or noticing that a deadline is close). Never announce the time unless asked.`;
+}
+
 function buildSystemPrompt(facts: string[]): string {
-  if (facts.length === 0) return DOO_SYSTEM_PROMPT;
-  return `${DOO_SYSTEM_PROMPT}
+  const base = `${DOO_SYSTEM_PROMPT}\n\n${describeNow()}`;
+  if (facts.length === 0) return base;
+  return `${base}
 
 Things you remember about the user (some may be out of date, so don't treat them as certain):
 ${facts.map((f) => `- ${f}`).join("\n")}
