@@ -13,6 +13,8 @@ import { useConversationMode, type EndReason } from "../../hooks/useConversation
 import { handleReminderRequest, type Reminder } from "../../logic/doo/reminders";
 import { speakNatural, stopNaturalSpeech, createSpeechStream } from "../../logic/doo/speech";
 import { mouth } from "../../logic/doo/mouthLevel";
+import { handleTimerRequest } from "../../logic/doo/timers";
+
 
 type MessageType = {
   text: string;
@@ -294,7 +296,7 @@ function ChatBubble({
       .catch(() => setHasKey(null));
   }, []);
 
-  // When a reminder comes due: show it in the chat say it out loud save it to history
+    // When a reminder or timer comes due: show it in the chat, say it out loud, save it to history
   useEffect(() => {
     if (!memoryReady || reminderQueue.length === 0) return;
 
@@ -305,19 +307,24 @@ function ChatBubble({
     }
     handledRemindersRef.current.add(reminder.id);
 
-    const text = `Reminder: ${reminder.text}`;
+    // Timers and focus sessions already hold their full sentence, reminders get a prefix
+    const isTimer = /^(timer|focus)-/.test(reminder.id);
+    const text = isTimer ? reminder.text : `Reminder: ${reminder.text}`;
+    const feeling: Emotion = isTimer ? "excited" : "playful";
+
     setMessages((prev) => [...prev, { text, sender: "ai" }]);
-    setEmotion("playful");
+    setEmotion(feeling);
     speak(text);
 
     const latest = memoryRef.current;
     applyMemory({
       ...latest,
-      history: [...latest.history, { role: "assistant", content: text, emotion: "playful" }],
+      history: [...latest.history, { role: "assistant", content: text, emotion: feeling }],
     });
 
     onReminderShown(reminder.id);
   }, [reminderQueue, memoryReady]);
+
 
   const handleSend = async (overrideText?: string) => {
     const userText = overrideText ?? input;
@@ -337,7 +344,8 @@ function ChatBubble({
     const before = memoryRef.current;
 
     // "remind me" messages are handled here
-    const reminderReply = await handleReminderRequest(userText);
+    const reminderReply = 
+    (await handleReminderRequest(userText)) ?? (await handleTimerRequest(userText));
 
     let result: { response: string; emotion: Emotion };
 
