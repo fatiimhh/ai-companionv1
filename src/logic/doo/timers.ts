@@ -54,7 +54,11 @@ export function parseDurationMs(text: string): number | null {
     return (n * 60 + 30) * 60_000;
   }
 
-  const tokens = t.replace(/[^a-z0-9.\s]/g, " ").split(/\s+/).filter(Boolean);
+  const tokens = t
+    .replace(/[^a-z0-9.\s]/g, " ")
+    .split(/\s+/)
+    .map((token) => token.replace(/^\.+|\.+$/g, "")) 
+    .filter(Boolean);
   let total = 0;
   let found = false;
 
